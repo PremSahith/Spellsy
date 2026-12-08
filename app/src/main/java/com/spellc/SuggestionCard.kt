@@ -20,20 +20,37 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Colors for light and dark mode, picked to match the phone's setting. */
+/** Colors for light and dark mode, matched to the app the user is typing in. */
 data class Palette(
     val surface: Int, val text: Int, val muted: Int, val border: Int,
     val accent: Int, val accentBg: Int, val chip: Int, val ripple: Int,
+    val selectedText: Int, // text on accentBg; plain text in dark mode where the accent is too dim
 ) {
     companion object {
-        private val LIGHT = Palette(0xFFFFFFFF.toInt(), 0xFF1F1F1F.toInt(), 0xFF5F6368.toInt(), 0x1F000000,
-            0xFF0B57D0.toInt(), 0xFFE8F0FE.toInt(), 0xFFF1F3F4.toInt(), 0x1F000000)
-        private val DARK = Palette(0xFF2D2E31.toInt(), 0xFFE8EAED.toInt(), 0xFF9AA0A6.toInt(), 0x33FFFFFF,
-            0xFFA8C7FA.toInt(), 0xFF243A5E.toInt(), 0xFF3C4043.toInt(), 0x33FFFFFF)
+        private fun p(surface: Long, text: Long, muted: Long, accent: Long, accentBg: Long, chip: Long, dark: Boolean) =
+            Palette(surface.toInt(), text.toInt(), muted.toInt(), if (dark) 0x33FFFFFF else 0x1F000000,
+                accent.toInt(), accentBg.toInt(), chip.toInt(), if (dark) 0x33FFFFFF else 0x1F000000,
+                if (dark) text.toInt() else accent.toInt())
 
-        fun of(ctx: Context) =
-            if ((ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                Configuration.UI_MODE_NIGHT_YES) DARK else LIGHT
+        // WhatsApp-style greens.
+        private val WA_LIGHT = p(0xFFFFFFFF, 0xFF111B21, 0xFF667781, 0xFF008069, 0xFFD9FDD3, 0xFFF0F2F5, false)
+        private val WA_DARK = p(0xFF202C33, 0xFFE9EDEF, 0xFF8696A0, 0xFF00A884, 0xFF005C4B, 0xFF2A3942, true)
+        // LinkedIn-style blues.
+        private val LI_LIGHT = p(0xFFFFFFFF, 0xFF1F1F1F, 0xFF666666, 0xFF0A66C2, 0xFFE8F1FB, 0xFFF3F2EF, false)
+        private val LI_DARK = p(0xFF1B1F23, 0xFFE8E8E8, 0xFFA0A4A8, 0xFF71B7FB, 0xFF1D3A5A, 0xFF38434F, true)
+        // Neutral fallback.
+        private val LIGHT = p(0xFFFFFFFF, 0xFF1F1F1F, 0xFF5F6368, 0xFF0B57D0, 0xFFE8F0FE, 0xFFF1F3F4, false)
+        private val DARK = p(0xFF2D2E31, 0xFFE8EAED, 0xFF9AA0A6, 0xFFA8C7FA, 0xFF243A5E, 0xFF3C4043, true)
+
+        fun of(ctx: Context, app: String?): Palette {
+            val dark = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            return when {
+                app?.startsWith("com.whatsapp") == true -> if (dark) WA_DARK else WA_LIGHT
+                app == "com.linkedin.android" -> if (dark) LI_DARK else LI_LIGHT
+                else -> if (dark) DARK else LIGHT
+            }
+        }
     }
 }
 
@@ -43,6 +60,7 @@ data class Palette(
  */
 class SuggestionCard(
     private val ctx: Context,
+    private val c: Palette,
     toneLabels: List<String>,
     onUse: () -> Unit,
     onNext: () -> Unit,
@@ -50,7 +68,6 @@ class SuggestionCard(
     onClose: () -> Unit,
     private val onTone: (String?) -> Unit,
 ) {
-    private val c = Palette.of(ctx)
     private val dp = ctx.resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
 
@@ -126,6 +143,12 @@ class SuggestionCard(
         (toneChip.getChildAt(0) as TextView).text = label ?: "Tone"
     }
 
+    /** A plain label in place of the struck-through text, e.g. "Reply ideas". */
+    fun showHeading(text: String) {
+        original.text = text
+        original.paintFlags = original.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
+    }
+
     fun showOriginal(text: String) {
         original.text = text
         original.paintFlags = original.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
@@ -152,12 +175,12 @@ class SuggestionCard(
         hint.text = ""
     }
 
-    fun showSuggestion(text: String, index: Int, total: Int) {
+    fun showSuggestion(text: String, index: Int, total: Int, by: String) {
         stopShimmer()
         suggestion.visibility = View.VISIBLE
         suggestion.setTextColor(c.text)
         suggestion.text = text
-        hint.text = "Tap to use · ${index + 1} of $total"
+        hint.text = "Tap to use · ${index + 1} of $total · $by"
     }
 
     fun animateIn() {
@@ -204,7 +227,7 @@ class SuggestionCard(
 
     private fun select(chip: LinearLayout, on: Boolean) {
         chip.background = ripple(rounded(if (on) c.accentBg else c.chip, 18f))
-        (chip.getChildAt(0) as TextView).setTextColor(if (on) c.accent else c.text)
+        (chip.getChildAt(0) as TextView).setTextColor(if (on) c.selectedText else c.text)
     }
 
     private fun icon(res: Int, label: String, onTap: () -> Unit) = ImageView(ctx).apply {

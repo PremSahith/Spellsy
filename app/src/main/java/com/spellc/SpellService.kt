@@ -22,7 +22,9 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.ImageView
+import android.widget.TextView
 import android.widget.Toast
 
 /** Shows a floating tab while typing in a target app; tapping it opens a before/after suggestion card. */
@@ -43,16 +45,37 @@ class SpellService : AccessibilityService() {
     private var chatLines = emptyList<String>()
     private var tone: String? = null // tone label, null = just fix
     private var options = emptyList<String>()
+    private var answeredBy = ""
     private var index = 0
     private var requestId = 0
     private var recognizer: SpeechRecognizer? = null
+    private var currentApp: String? = null
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent) = refresh()
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        refresh()
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) onTypedWhileCardOpen()
+    }
+
+    /** If the user keeps typing while the card is open, its suggestion is stale: say so instead of applying it. */
+    private fun onTypedWhileCardOpen() {
+        val c = card ?: return
+        if (recognizer != null) return // speaking, not typing
+        val now = currentText()
+        if (now == original || now.isBlank()) return
+        original = now
+        requestId++ // drop any reply for the old text
+        options = emptyList()
+        c.showOriginal(now)
+        c.showMessage("Message changed. Tap here to update.")
+    }
+
+    private fun currentText(): String =
+        focusedInput()?.let { if (it.isShowingHintText) "" else it.text?.toString() }.orEmpty()
 
     override fun onInterrupt() {}
 
     override fun onDestroy() {
-        hideTab(); hideCard()
+        hideTab(); hideCard(); hideUndo()
         super.onDestroy()
     }
 
@@ -60,13 +83,16 @@ class SpellService : AccessibilityService() {
     private fun refresh() {
         // Judge by the app in front, not the event source, so keyboard events don't make the tab flicker.
         val app = rootInActiveWindow?.packageName?.toString()
-        if (app !in targets || focusedInput() == null) { hideTab(); hideCard(); return }
+        if (app !in targets || focusedInput() == null || !keyboardOpen()) { hideTab(); hideCard(); hideUndo(); return }
+        currentApp = app
         if (card != null) return
         val y = aboveInputY()
         val view = tab ?: return showTab(y)
         val params = view.layoutParams as WindowManager.LayoutParams
         if (params.y != y) { params.y = y; wm.updateViewLayout(view, params) }
     }
+
+    private fun keyboardOpen() = windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
 
     private fun focusedInput(): AccessibilityNodeInfo? =
         findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
@@ -95,10 +121,10 @@ class SpellService : AccessibilityService() {
     // ---- tab ----
 
     private fun showTab(y: Int) {
-        val palette = Palette.of(this)
+        val palette = Palette.of(this, currentApp)
         val view = ImageView(this).apply {
             setImageResource(R.drawable.ic_sparkle)
-            imageTintList = ColorStateList.valueOf(palette.surface)
+            imageTintList = ColorStateList.valueOf(0xFFFFFFFF.toInt())
             setPadding(px(9), px(9), px(7), px(9))
             background = GradientDrawable().apply {
                 setColor(palette.accent)
@@ -119,20 +145,20 @@ class SpellService : AccessibilityService() {
     }
 
     private fun onTabTap() {
-        val node = focusedInput() ?: return toast("Tap the message box first")
-        val text = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
+        if (focusedInput() == null) return toast("Tap the message box first")
+        val text = currentText()
         original = text
         tone = null
         chatLines = chatContext() // read before our card covers the screen
         showCard()
-        // Empty box means the user wants to speak instead of type.
-        if (text.isBlank()) listen() else request()
+        // Empty box: suggest replies to the chat; with no chat to reply to, listen instead.
+        if (text.isBlank() && chatLines.isEmpty()) listen() else request()
     }
 
     // ---- card ----
 
     private fun showCard() {
-        val c = SuggestionCard(this, tones.keys.toList(),
+        val c = SuggestionCard(this, Palette.of(this, currentApp), tones.keys.toList(),
             onUse = ::useSuggestion,
             onNext = ::nextSuggestion,
             onMic = ::listen,
@@ -156,54 +182,105 @@ class SpellService : AccessibilityService() {
 
     private fun useSuggestion() {
         val pick = options.getOrNull(index) ?: return request() // tapping an error retries
-        replaceText(pick)
+        val before = currentText()
+        val replaced = replaceText(pick)
+        if (replaced) Gemini.rememberPick(this, pick)
         hideCard()
         refresh()
+        if (replaced) showUndo(before)
+    }
+
+    // ---- undo ----
+
+    private var undo: View? = null
+    private val autoHideUndo = Runnable { hideUndo() }
+
+    /** A small "Replaced · Undo" pill for a few seconds after a suggestion is used. */
+    private fun showUndo(before: String) {
+        hideUndo()
+        val palette = Palette.of(this, currentApp)
+        val view = TextView(this).apply {
+            text = android.text.SpannableStringBuilder("Replaced   ").apply {
+                val start = length
+                append("Undo")
+                setSpan(android.text.style.ForegroundColorSpan(palette.selectedText), start, length, 0)
+                setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, length, 0)
+            }
+            textSize = 14f
+            setTextColor(palette.text)
+            setPadding(px(18), px(10), px(18), px(10))
+            background = GradientDrawable().apply {
+                setColor(palette.surface); cornerRadius = 20 * dp; setStroke(px(1), palette.border)
+            }
+            elevation = 6 * dp
+            contentDescription = "Undo replacement"
+            setOnClickListener { replaceText(before); hideUndo() }
+        }
+        wm.addView(view, overlayParams(WindowManager.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, aboveInputY() + px(4)))
+        undo = view
+        main.postDelayed(autoHideUndo, 4000)
+    }
+
+    private fun hideUndo() {
+        main.removeCallbacks(autoHideUndo)
+        undo?.let { wm.removeView(it) }
+        undo = null
     }
 
     /** Cycle through the 3 suggestions; after the last one, fetch a fresh set. */
     private fun nextSuggestion() {
         if (options.isEmpty() || index == options.lastIndex) return request()
         index++
-        card?.showSuggestion(options[index], index, options.size)
+        card?.showSuggestion(options[index], index, options.size, answeredBy)
     }
 
     private fun request() {
         val c = card ?: return
-        if (original.isBlank()) return c.showMessage("Type a message or tap the mic to speak.")
+        if (original.isBlank() && chatLines.isEmpty()) return c.showMessage("Type a message or tap the mic to speak.")
         stopListening()
         val id = ++requestId
         val text = original
         val t = tone?.let(tones::get)
         val ctx = chatLines
+        val picks = Gemini.recentPicks(this)
+        val key = Gemini.savedKey(this)
+        val groqKey = Gemini.savedKey(this, Gemini.GROQ_KEY)
         options = emptyList()
-        c.showOriginal(text)
+        if (text.isBlank()) c.showHeading("Reply ideas") else c.showOriginal(text)
         c.showLoading()
         Thread {
-            val result = runCatching { Gemini.rewrite(text, t, ctx) }
+            val result = runCatching { Gemini.rewrite(key, text, t, ctx, groqKey, picks) }
             main.post {
                 val card = card
                 if (id != requestId || card == null) return@post
                 result.fold({
-                    options = it
+                    options = it.options
+                    answeredBy = it.by
                     index = 0
-                    card.showSuggestion(it[0], 0, it.size)
-                }) { card.showMessage((it.message ?: "Something went wrong. Check your internet.") + " Tap to retry.") }
+                    card.showSuggestion(options[0], 0, options.size, answeredBy)
+                }) { card.showMessage(errorText(it)) }
             }
         }.start()
     }
 
-    private fun replaceText(fixed: String) {
+    /** Puts [fixed] in the message box; returns false if it had to fall back to the clipboard. */
+    private fun replaceText(fixed: String): Boolean {
         val node = focusedInput()
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, fixed)
         }
-        if (node == null || !node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-            // Fallback when the app refuses the replacement: user pastes once instead.
-            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
-                .setPrimaryClip(ClipData.newPlainText("spellC", fixed))
-            toast("Couldn't replace. Copied, long-press to paste.")
-        }
+        if (node != null && node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return true
+        // Fallback when the app refuses the replacement: user pastes once instead.
+        (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+            .setPrimaryClip(ClipData.newPlainText("Spellsy", fixed))
+        toast("Couldn't replace. Copied, long-press to paste.")
+        return false
+    }
+
+    private fun errorText(e: Throwable) = when (e) {
+        is java.net.UnknownHostException, is java.net.ConnectException -> "No internet. Tap here to retry."
+        else -> e.message ?: "Something went wrong. Tap here to retry."
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -256,7 +333,7 @@ class SpellService : AccessibilityService() {
     private fun listen() {
         val c = card ?: return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
-            return c.showMessage("Microphone is off. Open the spellC app and tap \"Allow microphone\".")
+            return c.showMessage("Microphone is off. Open the Spellsy app and tap \"Allow microphone\".")
         if (!SpeechRecognizer.isRecognitionAvailable(this))
             return c.showMessage("No speech recognition service on this phone.")
         requestId++ // drop any rewrite still in flight
@@ -284,7 +361,7 @@ class SpellService : AccessibilityService() {
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
                             "Didn't catch that. Tap the mic to try again."
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                            "Microphone blocked. Open the spellC app and tap \"Allow microphone\"."
+                            "Microphone blocked. Open the Spellsy app and tap \"Allow microphone\"."
                         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
                             "No internet for speech. Check your connection."
                         else -> "Mic error $error. Tap the mic to try again."

@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">spellC</string>
+    <string name="app_name">Spellsy</string>
     <string name="service_desc">Shows a small tab while you type in WhatsApp or LinkedIn. Tap it to rewrite your message. It only reads the screen when you tap the tab.</string>
 </resources>
