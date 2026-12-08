@@ -1,0 +1,214 @@
+import AppKit
+import SwiftUI
+
+/// A popup that takes keystrokes (1–3, Return, Esc) without pulling focus from the app being edited.
+final class KeyPanel: NSPanel {
+    var onKey: (NSEvent) -> Bool = { _ in false }
+    override var canBecomeKey: Bool { true }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, onKey(event) { return }
+        super.sendEvent(event)
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private var statusItem: NSStatusItem!
+    private var panel: KeyPanel?
+    private var model: PopupModel?
+    private var task: Task<Void, Never>?
+    private var clickMonitor: Any?
+    private var settings: NSWindow?
+    private var panelTop = NSPoint.zero
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Spellsy")
+        let menu = NSMenu()
+        menu.addItem(item("Fix selected text   \(HotKey.label)", #selector(trigger)))
+        menu.addItem(.separator())
+        menu.addItem(item("Settings…", #selector(openSettings), key: ","))
+        menu.addItem(NSMenuItem(title: "Quit Spellsy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        statusItem.menu = menu
+
+        if !HotKey.register({ MainActor.assumeIsolated { self.trigger() } }) {
+            NSLog("Spellsy: \(HotKey.label) is taken by another app")
+        }
+        if !AXIsProcessTrusted() || (Store.geminiKey.isEmpty && Store.groqKey.isEmpty) { openSettings() }
+    }
+
+    private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        i.target = self
+        return i
+    }
+
+    @objc func trigger() {
+        task?.cancel()
+        close()
+        task = Task {
+            guard AXIsProcessTrusted() else {
+                // Shows macOS's own "allow Accessibility" prompt with a button to the right settings page.
+                AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                show("", failure: "Spellsy needs Accessibility access to copy and paste. Turn Spellsy on in System Settings → Privacy & Security → Accessibility.")
+                return
+            }
+            guard let text = await Clipboard.copySelection() else {
+                show("", failure: "Select some text first, then press \(HotKey.label).")
+                return
+            }
+            show(text)
+            await request()
+        }
+    }
+
+    private func request() async {
+        guard let m = model else { return }
+        m.phase = .loading
+        do {
+            let r = try await AI.rewrite(m.original, tone: m.tone, geminiKey: Store.geminiKey,
+                                         groqKey: Store.groqKey, picks: Store.picks)
+            if model === m { m.phase = .ready(r.options, r.by) }
+        } catch {
+            if Task.isCancelled || model !== m { return }
+            m.phase = .failed(Self.message(for: error))
+        }
+    }
+
+    private static func message(for error: Error) -> String {
+        if let e = error as? URLError, [.notConnectedToInternet, .networkConnectionLost, .cannotFindHost].contains(e.code) {
+            return "No internet. Check your connection and try again."
+        }
+        return error.localizedDescription
+    }
+
+    private func show(_ original: String, failure: String? = nil) {
+        let m = PopupModel(original: original)
+        if let failure { m.phase = .failed(failure) }
+        m.onUse = { [weak self] text in self?.use(text) }
+        m.onTone = { [weak self] tone in
+            guard let self else { return }
+            self.model?.tone = tone
+            self.task?.cancel()
+            self.task = Task { await self.request() }
+        }
+        m.onRetry = { [weak self] in
+            guard let self else { return }
+            self.task = Task { await self.request() }
+        }
+        model = m
+
+        let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 440, height: 160),
+                         styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+        p.isFloatingPanel = true
+        p.level = .floating
+        p.backgroundColor = .clear
+        p.isOpaque = false
+        p.hasShadow = true
+        p.hidesOnDeactivate = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        let host = NSHostingController(rootView: PopupView(m: m))
+        host.sizingOptions = [.preferredContentSize]
+        p.contentViewController = host
+        p.delegate = self
+        p.onKey = { [weak self] e in self?.handleKey(e) ?? false }
+
+        // Open just below the mouse pointer, kept on screen.
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main!
+        let vf = screen.visibleFrame
+        panelTop = NSPoint(x: min(max(mouse.x - 30, vf.minX + 8), vf.maxX - 448), y: min(mouse.y - 16, vf.maxY - 8))
+        place(p)
+        p.makeKeyAndOrderFront(nil)
+        panel = p
+
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismiss() }
+        }
+    }
+
+    /// Keep the top edge fixed as the content grows, but never run off the bottom of the screen.
+    private func place(_ p: NSWindow) {
+        var top = panelTop
+        if let vf = p.screen?.visibleFrame ?? NSScreen.main?.visibleFrame, top.y - p.frame.height < vf.minY + 8 {
+            top.y = vf.minY + 8 + p.frame.height
+        }
+        p.setFrameTopLeftPoint(top)
+    }
+
+    func windowDidResize(_ note: Notification) {
+        if let p = note.object as? NSWindow, p === panel { place(p) }
+    }
+
+    private func handleKey(_ e: NSEvent) -> Bool {
+        if e.keyCode == 53 { dismiss(); return true }  // Esc
+        guard let options = model?.options, !options.isEmpty else { return false }
+        if let n = Int(e.charactersIgnoringModifiers ?? ""), n >= 1, n <= options.count { use(options[n - 1]); return true }
+        if e.keyCode == 36 { use(options[0]); return true }  // Return picks the first version
+        return false
+    }
+
+    private func use(_ text: String) {
+        Store.rememberPick(text)
+        close()
+        // Let focus settle back on the app being edited before pasting into it.
+        Task {
+            try? await Task.sleep(for: .milliseconds(80))
+            await Clipboard.paste(text)
+        }
+    }
+
+    private func dismiss() {
+        task?.cancel()
+        close()
+    }
+
+    private func close() {
+        if let mon = clickMonitor { NSEvent.removeMonitor(mon) }
+        clickMonitor = nil
+        panel?.orderOut(nil)
+        panel = nil
+        model = nil
+    }
+
+    @objc func openSettings() {
+        if settings == nil {
+            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(s: SettingsModel())))
+            w.title = "Spellsy Settings"
+            w.styleMask = [.titled, .closable]
+            w.isReleasedWhenClosed = false
+            settings = w
+        }
+        NSApp.activate()
+        settings?.center()
+        settings?.makeKeyAndOrderFront(nil)
+    }
+}
+
+// `Spellsy --fix "text" [--groq]` prints 3 versions: a quick check of the AI path without the UI.
+if let i = CommandLine.arguments.firstIndex(of: "--fix"), i + 1 < CommandLine.arguments.count {
+    let text = CommandLine.arguments[i + 1]
+    let groqOnly = CommandLine.arguments.contains("--groq")
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+        do {
+            let r = try await AI.rewrite(text, tone: nil, geminiKey: groqOnly ? "" : Store.geminiKey,
+                                         groqKey: Store.groqKey, picks: [])
+            print("via \(r.by)")
+            r.options.forEach { print("- \($0)") }
+        } catch {
+            print("error: \(error.localizedDescription)")
+        }
+        done.signal()
+    }
+    done.wait()
+    exit(0)
+}
+
+// Top-level code runs on the main thread; tell the compiler so it can build the main-actor delegate.
+MainActor.assumeIsolated {
+    let delegate = AppDelegate()
+    NSApplication.shared.delegate = delegate
+    NSApplication.shared.run()
+}
