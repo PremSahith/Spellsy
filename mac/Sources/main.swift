@@ -44,6 +44,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !AXIsProcessTrusted() || (Store.geminiKey.isEmpty && Store.groqKey.isEmpty) { openSettings() }
     }
 
+    /// Opening Spellsy again (Spotlight, Launchpad, Finder) shows Settings: the menu-bar icon
+    /// alone is easy to miss, and on notched MacBooks a full menu bar hides it entirely.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        openSettings()
+        return false
+    }
+
     /// Start at login by default, once, when running the installed copy in /Applications.
     /// (Registering a build-folder copy would break as soon as it's rebuilt or moved.)
     private func setUpLogin() {

@@ -227,7 +227,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480)
+        .frame(width: 480, height: 620)  // a grouped Form has no natural height of its own
         .onReceive(tick) { _ in s.trusted = AXIsProcessTrusted() }
     }
 
