@@ -8,15 +8,21 @@ let tones: [String?] = [nil, "Casual", "Formal", "Polite", "Short", "Polished"]
 /// What the popup shows; the app delegate drives it.
 @MainActor
 final class PopupModel: ObservableObject {
-    enum Phase { case loading, ready([String], String), failed(String) }
+    enum Phase { case listening(String), loading, ready([String], String), failed(String) }
 
     @Published var phase = Phase.loading
     @Published var tone: String?
     @Published var hovered: Int?
-    let original: String
+    @Published var original: String
     var onUse: (String) -> Void = { _ in }
     var onTone: (String?) -> Void = { _ in }
     var onRetry: () -> Void = {}
+    var onMic: () -> Void = {}
+
+    var isListening: Bool {
+        if case .listening = phase { return true }
+        return false
+    }
 
     init(original: String) { self.original = original }
 
@@ -39,9 +45,17 @@ struct PopupView: View {
                 if case .ready(_, let by) = m.phase {
                     Text("via \(by)").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
+                if !m.isListening {
+                    Button(action: m.onMic) {
+                        Image(systemName: "mic").font(.system(size: 12, weight: .medium)).foregroundStyle(brand)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Speak your message instead")
+                    .accessibilityLabel("Speak your message")
+                }
             }
 
-            if !m.original.isEmpty {
+            if !m.original.isEmpty && !m.isListening {
                 Text(m.original)
                     .strikethrough()
                     .font(.system(size: 12))
@@ -50,6 +64,25 @@ struct PopupView: View {
             }
 
             switch m.phase {
+            case .listening(let heard):
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Color.red))
+                        .symbolEffect(.pulse)
+                    Text(heard.isEmpty ? "Listening… say your message" : heard)
+                        .font(.system(size: 13))
+                        .foregroundStyle(heard.isEmpty ? .secondary : .primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 5)
+                }
+                .frame(minHeight: 56, alignment: .top)
+                Text("Pause when you're done · Return to finish now · Esc to cancel")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
             case .loading:
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -71,7 +104,7 @@ struct PopupView: View {
                 .padding(.vertical, 4)
             }
 
-            if !m.original.isEmpty {
+            if !m.original.isEmpty && !m.isListening {
                 HStack(spacing: 6) {
                     ForEach(tones, id: \.self) { t in
                         ToneChip(label: t ?? "Fix", on: m.tone == t) { m.onTone(t) }

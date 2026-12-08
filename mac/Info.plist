@@ -12,5 +12,7 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Spellsy listens when you click the mic, so you can speak a message instead of typing it.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Spellsy turns what you say into text, then cleans it up.</string>
 </dict>
 </plist>

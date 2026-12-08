@@ -7,6 +7,21 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp Info.plist "$APP/Contents/"
 swiftc -O -target arm64-apple-macos14 Sources/*.swift -o "$APP/Contents/MacOS/Spellsy"
-# Ad-hoc signature: enough to run on this Mac.
-codesign --force --sign - --identifier com.spellc.mac "$APP"
+# Sign with the local "Spellsy Dev" certificate if this Mac has one, so macOS keeps the
+# Accessibility/Microphone permissions across rebuilds. Ad-hoc signing works too, but each
+# rebuild then counts as a new app and the permissions must be granted again.
+if security find-certificate -c "Spellsy Dev" >/dev/null 2>&1; then
+    codesign --force --sign "Spellsy Dev" --identifier com.spellc.mac "$APP"
+else
+    codesign --force --sign - --identifier com.spellc.mac "$APP"
+fi
 echo "Built $APP"
+
+# `./build.sh install`: replace the copy in /Applications and start it (it opens at login from there).
+if [ "${1:-}" = "install" ]; then
+    pkill -x Spellsy || true
+    rm -rf /Applications/Spellsy.app
+    cp -R "$APP" /Applications/
+    open /Applications/Spellsy.app
+    echo "Installed /Applications/Spellsy.app"
+fi

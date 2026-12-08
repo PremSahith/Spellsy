@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 /// A popup that takes keystrokes (1–3, Return, Esc) without pulling focus from the app being edited.
@@ -21,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var clickMonitor: Any?
     private var settings: NSWindow?
     private var panelTop = NSPoint.zero
+    private let voice = Voice()
+    private var loginItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ note: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -29,13 +32,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(item("Fix selected text   \(HotKey.label)", #selector(trigger)))
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(openSettings), key: ","))
+        loginItem = item("Open at Login", #selector(toggleLogin))
+        menu.addItem(loginItem)
         menu.addItem(NSMenuItem(title: "Quit Spellsy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
+        setUpLogin()
 
         if !HotKey.register({ MainActor.assumeIsolated { self.trigger() } }) {
             NSLog("Spellsy: \(HotKey.label) is taken by another app")
         }
         if !AXIsProcessTrusted() || (Store.geminiKey.isEmpty && Store.groqKey.isEmpty) { openSettings() }
+    }
+
+    /// Start at login by default, once, when running the installed copy in /Applications.
+    /// (Registering a build-folder copy would break as soon as it's rebuilt or moved.)
+    private func setUpLogin() {
+        let installed = Bundle.main.bundlePath.hasPrefix("/Applications/")
+        loginItem.isEnabled = installed
+        if installed, !UserDefaults.standard.bool(forKey: "login_set") {
+            UserDefaults.standard.set(true, forKey: "login_set")
+            try? SMAppService.mainApp.register()
+        }
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+
+    @objc private func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            NSLog("Spellsy: login item change failed: \(error)")
+        }
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
 
     private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
@@ -54,12 +85,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 show("", failure: "Spellsy needs Accessibility access to copy and paste. Turn Spellsy on in System Settings → Privacy & Security → Accessibility.")
                 return
             }
+            // Nothing selected: listen instead, and type the result where the cursor is.
             guard let text = await Clipboard.copySelection() else {
-                show("", failure: "Select some text first, then press \(HotKey.label).")
+                show("")
+                listen()
                 return
             }
             show(text)
             await request()
+        }
+    }
+
+    private func listen() {
+        guard let m = model else { return }
+        m.phase = .listening("")
+        Task {
+            guard await Voice.authorize() else {
+                m.phase = .failed("Spellsy needs Microphone and Speech Recognition access. Turn both on in System Settings → Privacy & Security.")
+                return
+            }
+            guard model === m else { return }
+            do {
+                try voice.start(partial: { m.phase = .listening($0) }) { heard in
+                    guard self.model === m else { return }
+                    guard let heard else {
+                        m.phase = .failed("Didn't catch that. Click the mic to try again.")
+                        return
+                    }
+                    m.original = heard
+                    self.task = Task { await self.request() }
+                }
+            } catch {
+                m.phase = .failed(Self.message(for: error))
+            }
         }
     }
 
@@ -93,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.task?.cancel()
             self.task = Task { await self.request() }
         }
+        m.onMic = { [weak self] in self?.listen() }
         m.onRetry = { [weak self] in
             guard let self else { return }
             self.task = Task { await self.request() }
@@ -143,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func handleKey(_ e: NSEvent) -> Bool {
         if e.keyCode == 53 { dismiss(); return true }  // Esc
+        if model?.isListening == true, e.keyCode == 36 { voice.complete(); return true }  // Return: done speaking
         guard let options = model?.options, !options.isEmpty else { return false }
         if let n = Int(e.charactersIgnoringModifiers ?? ""), n >= 1, n <= options.count { use(options[n - 1]); return true }
         if e.keyCode == 36 { use(options[0]); return true }  // Return picks the first version
@@ -165,6 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func close() {
+        voice.stop()
         if let mon = clickMonitor { NSEvent.removeMonitor(mon) }
         clickMonitor = nil
         panel?.orderOut(nil)
