@@ -14,16 +14,20 @@ object Gemini {
 Fix grammar, spelling and awkward phrasing. Keep the meaning, keep it short and natural like a real text message,
 do not add new facts, greetings or sign-offs the user did not write. Write in English.
 The message may be dictated by voice: drop filler words (uh, um, like, so, basically) and false starts.
+If recent chat lines are given, use them only to understand what the user is replying to; never rewrite them.
 Return exactly 3 different versions as a JSON array of strings."""
 
-    fun rewrite(text: String, tone: String?): List<String> {
+    fun rewrite(text: String, tone: String?, context: List<String> = emptyList()): List<String> {
         val key = BuildConfig.GEMINI_API_KEY
         if (key.isBlank()) throw IOException("No API key. Add GEMINI_API_KEY to local.properties and rebuild.")
 
         val toneLine = if (tone == null) "Keep the user's own tone." else "Make the tone: $tone."
+        // Keep only the newest ~1500 chars of chat so the request stays small and fast.
+        val chat = if (context.isEmpty()) "" else
+            "Recent chat (\"Me\" is the user):\n${context.joinToString("\n").takeLast(1500)}\n\n"
         val body = JSONObject()
             .put("system_instruction", parts(SYSTEM))
-            .put("contents", JSONArray().put(parts("$toneLine\n\nMessage:\n$text").put("role", "user")))
+            .put("contents", JSONArray().put(parts("$chat$toneLine\n\nMessage:\n$text").put("role", "user")))
             .put("generationConfig", JSONObject()
                 .put("responseMimeType", "application/json")
                 .put("responseSchema", JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING"))))

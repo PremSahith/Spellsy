@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
@@ -40,6 +41,7 @@ class SpellService : AccessibilityService() {
     private var card: View? = null
     private lateinit var results: LinearLayout
     private var original = ""
+    private var chatLines = emptyList<String>()
     private var tone: String? = null
     private var requestId = 0
     private var recognizer: SpeechRecognizer? = null
@@ -104,9 +106,53 @@ class SpellService : AccessibilityService() {
         val text = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
         original = text
         tone = null
+        chatLines = chatContext() // read before our card covers the screen
         showCard()
         // Empty box means the user wants to speak instead of type.
         if (text.isBlank()) listen() else request()
+    }
+
+    // ---- chat context ----
+
+    private val timestamp = Regex("""^\d{1,2}[:.]\d{2}(\s?[ap]\.?m\.?)?$""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Last visible messages as "Me: …" / "Them: …", read from the biggest scrolling list on screen.
+     * shortcut: guesses who sent a message by bubble position (right side = me), which fits
+     * WhatsApp and LinkedIn; upgrade to per-app view ids if a layout change breaks it.
+     */
+    private fun chatContext(): List<String> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val list = biggestScrollable(root) ?: return emptyList()
+        val width = resources.displayMetrics.widthPixels
+        val lines = mutableListOf<String>()
+        collectText(list) { text, bounds ->
+            val mine = (width - bounds.right) < bounds.left // closer to the right edge
+            lines += (if (mine) "Me: " else "Them: ") + text
+        }
+        return lines.takeLast(10)
+    }
+
+    private fun biggestScrollable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = 0
+        fun walk(n: AccessibilityNodeInfo) {
+            if (n.isScrollable) {
+                val r = Rect().also(n::getBoundsInScreen)
+                if (r.width() * r.height() > bestArea) { best = n; bestArea = r.width() * r.height() }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let(::walk)
+        }
+        walk(node)
+        return best
+    }
+
+    private fun collectText(node: AccessibilityNodeInfo, add: (String, Rect) -> Unit) {
+        val text = node.text?.toString()?.trim().orEmpty()
+        if (text.isNotEmpty() && !node.isEditable && !timestamp.matches(text)) {
+            add(text, Rect().also(node::getBoundsInScreen))
+        }
+        for (i in 0 until node.childCount) node.getChild(i)?.let { collectText(it, add) }
     }
 
     // ---- voice ----
@@ -217,9 +263,10 @@ class SpellService : AccessibilityService() {
         val id = ++requestId
         val text = original
         val t = tone
+        val ctx = chatLines
         showMessage("Thinking…")
         Thread {
-            val result = runCatching { Gemini.rewrite(text, t) }
+            val result = runCatching { Gemini.rewrite(text, t, ctx) }
             main.post {
                 if (id != requestId || card == null) return@post
                 result.fold(::showOptions) { showMessage(it.message ?: "Something went wrong. Check your internet.") }
@@ -249,7 +296,7 @@ class SpellService : AccessibilityService() {
             setOnClickListener { replaceText(option); hideCard() }
         })
         results.addView(TextView(this).apply {
-            text = Gemini.MODEL
+            text = Gemini.MODEL + if (chatLines.isEmpty()) " · no chat context" else " · read ${chatLines.size} chat lines"
             textSize = 10f
             setTextColor(0xFF9AA0A6.toInt())
             setPadding(px(4), px(6), 0, 0)
