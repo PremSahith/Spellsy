@@ -1,5 +1,4 @@
 import AppKit
-import ServiceManagement
 import SwiftUI
 
 /// A popup that takes keystrokes (1–3, Return, Esc) without pulling focus from the app being edited.
@@ -14,27 +13,29 @@ final class KeyPanel: NSPanel {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var panel: KeyPanel?
     private var model: PopupModel?
     private var task: Task<Void, Never>?
     private var clickMonitor: Any?
-    private var settings: NSWindow?
+    private var home: NSWindow?
     private var panelTop = NSPoint.zero
     private let voice = Voice()
     private var loginItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        Fonts.register()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Spellsy")
         let menu = NSMenu()
         menu.addItem(item("Fix selected text   \(HotKey.label)", #selector(trigger)))
         menu.addItem(.separator())
-        menu.addItem(item("Settings…", #selector(openSettings), key: ","))
+        menu.addItem(item("Open Spellsy…", #selector(openSettings), key: ","))
         loginItem = item("Open at Login", #selector(toggleLogin))
         menu.addItem(loginItem)
         menu.addItem(NSMenuItem(title: "Quit Spellsy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
         statusItem.menu = menu
         setUpLogin()
 
@@ -44,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !AXIsProcessTrusted() || (Store.geminiKey.isEmpty && Store.groqKey.isEmpty) { openSettings() }
     }
 
-    /// Opening Spellsy again (Spotlight, Launchpad, Finder) shows Settings: the menu-bar icon
+    /// Opening Spellsy again (Spotlight, Launchpad, Finder) shows its window: the menu-bar icon
     /// alone is easy to miss, and on notched MacBooks a full menu bar hides it entirely.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         openSettings()
@@ -52,28 +53,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// Start at login by default, once, when running the installed copy in /Applications.
-    /// (Registering a build-folder copy would break as soon as it's rebuilt or moved.)
     private func setUpLogin() {
-        let installed = Bundle.main.bundlePath.hasPrefix("/Applications/")
-        loginItem.isEnabled = installed
-        if installed, !UserDefaults.standard.bool(forKey: "login_set") {
+        if LoginItem.available, !UserDefaults.standard.bool(forKey: "login_set") {
             UserDefaults.standard.set(true, forKey: "login_set")
-            try? SMAppService.mainApp.register()
+            LoginItem.set(true)
         }
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
 
-    @objc private func toggleLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
-        } catch {
-            NSLog("Spellsy: login item change failed: \(error)")
-        }
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    @objc private func toggleLogin() { LoginItem.set(!LoginItem.isOn) }
+
+    /// The checkmark can change from the window or System Settings, so read it fresh each time.
+    func menuWillOpen(_ menu: NSMenu) {
+        loginItem.isEnabled = LoginItem.available
+        loginItem.state = LoginItem.isOn ? .on : .off
     }
 
     private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
@@ -141,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private static func message(for error: Error) -> String {
+    static func message(for error: Error) -> String {
         if let e = error as? URLError, [.notConnectedToInternet, .networkConnectionLost, .cannotFindHost].contains(e.code) {
             return "No internet. Check your connection and try again."
         }
@@ -241,17 +233,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc func openSettings() {
-        if settings == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(s: SettingsModel())))
-            w.title = "Spellsy Settings"
-            w.styleMask = [.titled, .closable]
+        if home == nil {
+            let host = NSHostingController(rootView: HomeView(m: HomeModel()))
+            host.sizingOptions = []  // the page scrolls, so the window keeps its own size
+            let w = NSWindow(contentViewController: host)
+            w.title = "Spellsy"
+            w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            w.setContentSize(NSSize(width: 640, height: 800))
+            w.contentMinSize = NSSize(width: 560, height: 480)
+            w.appearance = NSAppearance(named: .aqua)  // the sketchbook page is always paper-white
             w.isReleasedWhenClosed = false
-            settings = w
+            w.center()
+            home = w
         }
         NSApp.activate()
-        settings?.center()
-        settings?.makeKeyAndOrderFront(nil)
+        home?.makeKeyAndOrderFront(nil)
     }
+}
+
+// `Spellsy --snapshot out.png` renders the home page to an image: a layout check that needs no permissions.
+if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
+    MainActor.assumeIsolated {
+        Fonts.register()
+        let page = HomeContent(m: HomeModel()).frame(width: 640).background(GridPaper())
+        let renderer = ImageRenderer(content: page)
+        renderer.scale = 1
+        if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+        }
+    }
+    exit(0)
 }
 
 // `Spellsy --fix "text" [--groq]` prints 3 versions: a quick check of the AI path without the UI.

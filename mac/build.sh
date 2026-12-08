@@ -6,6 +6,8 @@ APP=build/Spellsy.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp Info.plist "$APP/Contents/"
+mkdir -p "$APP/Contents/Resources"
+cp ../app/src/main/res/font/caveat.ttf ../app/src/main/res/font/newsreader.ttf "$APP/Contents/Resources/"
 swiftc -O -target arm64-apple-macos14 Sources/*.swift -o "$APP/Contents/MacOS/Spellsy"
 # Sign with the local "Spellsy Dev" certificate if this Mac has one, so macOS keeps the
 # Accessibility/Microphone permissions across rebuilds. Ad-hoc signing works too, but each
