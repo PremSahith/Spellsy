@@ -8,7 +8,15 @@ mkdir -p "$APP/Contents/MacOS"
 cp Info.plist "$APP/Contents/"
 mkdir -p "$APP/Contents/Resources"
 cp ../app/src/main/res/font/caveat.ttf ../app/src/main/res/font/newsreader.ttf "$APP/Contents/Resources/"
-swiftc -O -target arm64-apple-macos14 Sources/*.swift -o "$APP/Contents/MacOS/Spellsy"
+# `./build.sh release` builds for Apple Silicon and Intel; everyday builds only for this Mac.
+ARCHS="arm64"
+[ "${1:-}" = "release" ] && ARCHS="arm64 x86_64"
+BINS=()
+for ARCH in $ARCHS; do
+    swiftc -O -target "$ARCH-apple-macos14" Sources/*.swift -o "build/Spellsy-$ARCH"
+    BINS+=("build/Spellsy-$ARCH")
+done
+lipo -create "${BINS[@]}" -output "$APP/Contents/MacOS/Spellsy"
 # Sign with the local "Spellsy Dev" certificate if this Mac has one, so macOS keeps the
 # Accessibility/Microphone permissions across rebuilds. Ad-hoc signing works too, but each
 # rebuild then counts as a new app and the permissions must be granted again.
@@ -26,4 +34,11 @@ if [ "${1:-}" = "install" ]; then
     cp -R "$APP" /Applications/
     open /Applications/Spellsy.app
     echo "Installed /Applications/Spellsy.app"
+fi
+
+# `./build.sh release`: zip the app for the website's "Download for Mac" button.
+if [ "${1:-}" = "release" ]; then
+    rm -f ../docs/Spellsy-mac.zip
+    ditto -c -k --keepParent "$APP" ../docs/Spellsy-mac.zip
+    echo "Zipped ../docs/Spellsy-mac.zip ($(du -h ../docs/Spellsy-mac.zip | cut -f1))"
 fi
