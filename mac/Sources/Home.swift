@@ -25,7 +25,7 @@ extension Color {
 
 extension Font {
     /// Caveat, the handwritten face.
-    static func hand(_ size: CGFloat, bold: Bool = true) -> Font { .custom(bold ? "CaveatRoman-Bold" : "Caveat-Regular", size: size) }
+    static func hand(_ size: CGFloat, bold: Bool = true) -> Font { .custom(bold ? "CaveatRoman-Bold" : "CaveatRoman-Regular", size: size) }
     /// Newsreader, the serif body face.
     static func serif(_ size: CGFloat) -> Font { .custom("Newsreader16pt-Regular", size: size) }
 }

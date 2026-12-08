@@ -9,7 +9,7 @@ Spellsy fixes your grammar, changes your tone and tidies up voice messages, righ
 
 **[Website](https://premsahith.github.io/Spellsy/)** · **[Download for Android](https://premsahith.github.io/Spellsy/Spellsy.apk)** · **[Download for Mac](https://premsahith.github.io/Spellsy/Spellsy-mac.zip)**
 
-<img src="docs/img/setup.png" alt="Spellsy setup screen: a hand-drawn checklist with four steps done" width="300">
+<img src="docs/img/setup.png" alt="Spellsy on Android: the setup screen, a hand-drawn checklist with four steps done" width="260" align="top">&nbsp;&nbsp;<img src="docs/img/mac-popup.png" alt="Spellsy on Mac: the popup with three fixed versions of a messy message" width="480" align="top">
 
 ## What it does
 
@@ -39,6 +39,8 @@ Spellsy fixes your grammar, changes your tone and tidies up voice messages, righ
 2. Open it. The first time, macOS says it can't verify Spellsy, because it isn't registered with Apple. Click **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway** next to "Spellsy was blocked".
 3. Follow the checklist in the Spellsy window: Accessibility, your Gemini key, the microphone.
 4. Select text in any app and press **⌃⌥Space**. Spellsy starts by itself when you log in.
+
+<img src="docs/img/mac-home.png" alt="The Spellsy window on Mac: a hand-drawn setup checklist for Accessibility, the Gemini key, the microphone and a Groq backup" width="480">
 
 ## Privacy
 

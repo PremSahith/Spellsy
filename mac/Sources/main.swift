@@ -281,16 +281,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 }
 
-// `Spellsy --snapshot out.png` renders the home page to an image: a layout check that needs no permissions.
-if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
+// `Spellsy --snapshot home|popup out.png` draws a view in a real (off-screen) window, so text fields and
+// switches render as they do on screen. Used for layout checks and the README images; needs no permissions.
+if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 2 < CommandLine.arguments.count {
     MainActor.assumeIsolated {
         Fonts.register()
-        let page = HomeContent(m: HomeModel()).frame(width: 640).background(GridPaper())
-        let renderer = ImageRenderer(content: page)
-        renderer.scale = 1
-        if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-            try? png.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+        NSApplication.shared.appearance = NSAppearance(named: .aqua)
+        let view: AnyView
+        if CommandLine.arguments[i + 1] == "popup" {
+            let m = PopupModel(original: "i will reach late by 10 min sorry traffic is to much")
+            m.phase = .ready(["Sorry, I'll be about 10 minutes late. The traffic is really bad.",
+                              "I'll be 10 minutes late, sorry! Traffic is heavy.",
+                              "Apologies, I'm running 10 minutes late due to heavy traffic."], "gemini")
+            m.showAll = CommandLine.arguments.contains("--all")
+            view = AnyView(PopupView(m: m).padding(24).background(Color(white: 0.93)))
+        } else {
+            view = AnyView(HomeContent(m: HomeModel()).frame(width: 640).background(GridPaper()))
+        }
+        let host = NSHostingView(rootView: view)
+        host.frame.size = host.fittingSize
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))  // let SwiftUI finish its first pass
+        if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 2]))
         }
     }
     exit(0)
