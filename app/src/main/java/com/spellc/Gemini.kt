@@ -6,6 +6,12 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 /** Asks Gemini (then Groq as a backup) for 3 rewrites of a chat message. Blocking: call it off the main thread. */
 object Gemini {
@@ -16,6 +22,11 @@ object Gemini {
     private val MODELS = listOf("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite")
     private const val GROQ_MODEL = "openai/gpt-oss-120b"
 
+    // The main model usually answers in about a second but sometimes stalls for 10s+, and busy backups
+    // can take 18s just to say "busy". So after this long, ask the next model too; first answer wins.
+    private const val HEDGE_MS = 1500L
+    private val pool = Executors.newCachedThreadPool()
+
     /** A failure worth retrying on another model (busy, over the free limit, server error, too slow). */
     private class Retriable(message: String) : IOException(message)
 
@@ -25,7 +36,7 @@ and natural like a real text message, and do not add new facts, greetings or sig
 The message may be dictated by voice: drop filler words (uh, um, like, so, basically) and false starts.
 When asked for reply ideas instead, write short, natural replies to the latest message, without inventing plans or facts.
 If recent chat lines are given, use them only to understand the conversation; never rewrite them.
-Return exactly 3 different versions."""
+Return exactly 3 different versions, best first: the first is the most natural one the user would most likely send."""
 
     private const val PREFS = "spellc"
     const val GEMINI_KEY = "gemini_key"
@@ -109,19 +120,56 @@ Return exactly 3 different versions."""
                 .put("responseMimeType", "application/json")
                 .put("responseSchema", JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING"))))
 
-        var last: IOException = Retriable("Gemini is busy right now. Tap here to retry.")
-        val attempts = (if (key.isBlank()) emptyList() else MODELS.map { m -> { Rewrite(call(m, key, body), "Gemini") } }) +
-            (if (groqKey.isBlank()) emptyList() else listOf({ Rewrite(callGroq(groqKey, system, prompt), "Groq") }))
-        for (attempt in attempts) {
-            try {
-                return attempt()
-            } catch (e: Retriable) {
-                last = e
-            } catch (e: java.net.SocketTimeoutException) {
-                last = Retriable("AI is slow right now. Tap here to retry.")
-            }
+        // Order: the main Gemini model, then Groq (fast, rarely busy), then the other Gemini models.
+        val attempts = buildList<Pair<String, () -> List<String>>> {
+            if (key.isNotBlank()) add("Gemini" to { call(MODELS[0], key, body) })
+            if (groqKey.isNotBlank()) add("Groq" to { callGroq(groqKey, system, prompt) })
+            if (key.isNotBlank()) MODELS.drop(1).forEach { m -> add("Gemini" to { call(m, key, body) }) }
         }
-        throw last
+        return race(attempts)
+    }
+
+    /**
+     * Runs the attempts in order, but whenever the running ones take longer than [HEDGE_MS], or one
+     * fails as busy/slow, the next one starts too. The first answer wins; the rest are cancelled.
+     */
+    private fun race(attempts: List<Pair<String, () -> List<String>>>): Rewrite {
+        val done = ExecutorCompletionService<Rewrite>(pool)
+        val started = mutableListOf<Future<Rewrite>>()
+        var next = 0
+        var running = 0
+        var last: IOException = Retriable("Gemini is busy right now. Tap here to retry.")
+
+        fun startNext() {
+            if (next >= attempts.size) return
+            val (by, run) = attempts[next++]
+            started += done.submit(Callable { Rewrite(run(), by) })
+            running++
+        }
+
+        try {
+            startNext()
+            while (running > 0) {
+                val finished = done.poll(HEDGE_MS, TimeUnit.MILLISECONDS)
+                if (finished == null) { startNext(); continue }  // still waiting: ask the next model as well
+                running--
+                try {
+                    return finished.get()
+                } catch (e: ExecutionException) {
+                    last = when (val cause = e.cause) {
+                        is Retriable -> cause
+                        is java.net.SocketTimeoutException -> Retriable("AI is slow right now. Tap here to retry.")
+                        is org.json.JSONException -> Retriable("The AI returned no suggestions. Tap here to retry.")
+                        is IOException -> throw cause  // a real error (bad key, no internet): say so now
+                        else -> throw IOException(cause?.message ?: "Something went wrong.", cause)
+                    }
+                    startNext()
+                }
+            }
+            throw last
+        } finally {
+            started.forEach { it.cancel(true) }
+        }
     }
 
     /** Groq's OpenAI-style chat API; JSON mode needs an object, so the 3 versions come back under "options". */
