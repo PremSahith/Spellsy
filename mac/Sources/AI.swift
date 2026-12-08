@@ -2,10 +2,10 @@ import Foundation
 
 /// Asks Gemini (then Groq as a backup) for 3 rewrites. Mirrors the Android app's Gemini.kt.
 enum AI {
-    struct Rewrite { let options: [String]; let by: String }
+    struct Rewrite: Sendable { let options: [String]; let by: String }
 
     /// `retriable` failures (busy, rate-limited, slow) fall through to the next model.
-    struct Failure: LocalizedError {
+    struct Failure: LocalizedError, Sendable {
         let message: String
         var retriable = false
         var errorDescription: String? { message }
@@ -21,12 +21,16 @@ enum AI {
     and do not add new facts, greetings or sign-offs the user did not write. Keep line breaks that structure the text.
     The text is often dictated by voice: drop filler words (uh, um, like, so, basically), repeated words and false starts.
     Every version must fix the mistakes; never return the text unchanged.
-    Return exactly 3 different versions.
+    Return exactly 3 different versions, best first: the first is the most natural fix the user would most likely send.
     """
+
+    /// How long to wait on one model before also asking the next one. The main model usually answers
+    /// in about a second, but sometimes stalls for 10+; busy backups can take 18s just to say "busy".
+    static let hedgeAfter: Duration = .milliseconds(1500)
 
     static func rewrite(_ text: String, tone: String?, geminiKey: String, groqKey: String, picks: [String]) async throws -> Rewrite {
         if geminiKey.isEmpty && groqKey.isEmpty {
-            throw Failure(message: "No API key yet. Open Spellsy Settings from the ✨ menu and paste your Gemini key.")
+            throw Failure(message: "No API key yet. Open Spellsy (⌘Space, then type Spellsy) and paste your Gemini key.")
         }
         let toneLine = tone.map { "Make the tone: \($0)." } ?? "Keep the user's own tone."
         // Past picks go in the system text: in the user turn the model echoes them back as answers.
@@ -37,21 +41,62 @@ enum AI {
         }
         let prompt = "\(toneLine)\n\nText:\n\(text)"
 
-        var attempts: [(String, () async throws -> [String])] = []
-        if !geminiKey.isEmpty { for m in models { attempts.append(("Gemini", { try await gemini(m, geminiKey, sys, prompt) })) } }
-        if !groqKey.isEmpty { attempts.append(("Groq", { try await groq(groqKey, sys, prompt) })) }
-
-        var last = Failure(message: "AI is busy right now. Try again.", retriable: true)
-        for (by, run) in attempts {
-            do {
-                return Rewrite(options: try await run(), by: by)
-            } catch let f as Failure where f.retriable {
-                last = f
-            } catch let e as URLError where e.code == .timedOut {
-                last = Failure(message: "AI is slow right now. Try again.", retriable: true)
-            }
+        let system = sys  // a constant copy, safe to share with the parallel requests
+        // Order: the main Gemini model, then Groq (fast, rarely busy), then the other Gemini models.
+        typealias Attempt = (by: String, run: @Sendable () async throws -> [String])
+        var attempts: [Attempt] = []
+        if !geminiKey.isEmpty { attempts.append(("Gemini", { try await gemini(models[0], geminiKey, system, prompt) })) }
+        if !groqKey.isEmpty { attempts.append(("Groq", { try await groq(groqKey, system, prompt) })) }
+        if !geminiKey.isEmpty {
+            for m in models.dropFirst() { attempts.append(("Gemini", { try await gemini(m, geminiKey, system, prompt) })) }
         }
-        throw last
+        return try await race(attempts)
+    }
+
+    /// Runs the attempts in order, but whenever the running ones take longer than `hedgeAfter`,
+    /// or one fails with a busy/slow error, the next one starts too. The first answer wins.
+    private static func race(_ attempts: [(by: String, run: @Sendable () async throws -> [String])]) async throws -> Rewrite {
+        try await withThrowingTaskGroup(of: Rewrite?.self) { group in
+            var next = 0
+            var running = 0
+            var last = Failure(message: "AI is busy right now. Try again.", retriable: true)
+
+            func startNext() {
+                guard next < attempts.count else { return }
+                let attempt = attempts[next]
+                next += 1
+                running += 1
+                group.addTask { Rewrite(options: try await attempt.run(), by: attempt.by) }
+                group.addTask { try await Task.sleep(for: hedgeAfter); return nil }  // nil = "still waiting"
+            }
+
+            startNext()
+            while running > 0 {
+                do {
+                    guard let result = try await group.next() else { break }
+                    if let answer = result {
+                        group.cancelAll()
+                        return answer
+                    }
+                    startNext()  // a hedge timer fired: ask the next model as well
+                } catch is CancellationError {
+                    // a timer cancelled along the way; nothing to do
+                } catch let f as Failure where f.retriable {
+                    last = f
+                    running -= 1
+                    startNext()
+                } catch let e as URLError where e.code == .timedOut {
+                    last = Failure(message: "AI is slow right now. Try again.", retriable: true)
+                    running -= 1
+                    startNext()
+                } catch {
+                    group.cancelAll()  // a real error (bad key, no internet): stop and say so
+                    throw error
+                }
+            }
+            group.cancelAll()
+            throw last
+        }
     }
 
     private static func gemini(_ model: String, _ key: String, _ sys: String, _ prompt: String) async throws -> [String] {

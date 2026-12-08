@@ -13,6 +13,8 @@ final class PopupModel: ObservableObject {
     @Published var phase = Phase.loading
     @Published var tone: String?
     @Published var hovered: Int?
+    /// Only the best version shows at first; the other two are one click (or Tab) away.
+    @Published var showAll = false
     @Published var original: String
     var onUse: (String) -> Void = { _ in }
     var onTone: (String?) -> Void = { _ in }
@@ -90,10 +92,19 @@ struct PopupView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 64)
             case .ready(let options, _):
-                VStack(spacing: 6) {
-                    ForEach(Array(options.enumerated()), id: \.offset) { i, text in
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(options.prefix(m.showAll ? options.count : 1).enumerated()), id: \.offset) { i, text in
                         OptionRow(n: i + 1, text: text, hover: m.hovered == i) { m.onUse(text) }
                             .onHover { m.hovered = $0 ? i : (m.hovered == i ? nil : m.hovered) }
+                    }
+                    if !m.showAll && options.count > 1 {
+                        Button { m.showAll = true } label: {
+                            Text("Show \(options.count - 1) more")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(brand)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.leading, 2)
                     }
                 }
             case .failed(let message):
@@ -110,7 +121,8 @@ struct PopupView: View {
                         ToneChip(label: t ?? "Fix", on: m.tone == t) { m.onTone(t) }
                     }
                 }
-                Text("Click or press 1–3 to replace your text · Esc to close")
+                Text(m.showAll ? "Click or press 1–\(max(m.options.count, 1)) to use · Esc to close"
+                               : "Return to use · Tab for more · Esc to close")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
             }

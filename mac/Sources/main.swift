@@ -150,7 +150,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         do {
             let r = try await AI.rewrite(m.original, tone: m.tone, geminiKey: Store.geminiKey,
                                          groqKey: Store.groqKey, picks: Store.picks)
-            if model === m { m.phase = .ready(r.options, r.by) }
+            if model === m {
+                m.showAll = false
+                m.phase = .ready(r.options, r.by)
+            }
         } catch {
             if Task.isCancelled || model !== m { return }
             m.phase = .failed(Self.message(for: error))
@@ -226,8 +229,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func handleKey(_ e: NSEvent) -> Bool {
         if e.keyCode == 53 { dismiss(); return true }  // Esc
         if model?.isListening == true, e.keyCode == 36 { voice.complete(); return true }  // Return: done speaking
-        guard let options = model?.options, !options.isEmpty else { return false }
-        if let n = Int(e.charactersIgnoringModifiers ?? ""), n >= 1, n <= options.count { use(options[n - 1]); return true }
+        guard let m = model, !m.options.isEmpty else { return false }
+        let options = m.options
+        if e.keyCode == 48 { m.showAll.toggle(); return true }  // Tab: show or hide the other versions
+        // 1 always works; 2 and 3 only once they're on screen.
+        if let n = Int(e.charactersIgnoringModifiers ?? ""), n >= 1, n <= (m.showAll ? options.count : 1) { use(options[n - 1]); return true }
         if e.keyCode == 36 { use(options[0]); return true }  // Return picks the first version
         return false
     }
