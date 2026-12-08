@@ -1,7 +1,9 @@
 package com.spellc
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -25,11 +27,16 @@ class MainActivity : Activity() {
             addView(TextView(this@MainActivity).apply {
                 text = "\n1. Tap \"Accessibility settings\", find spellC under Downloaded apps, turn it on.\n" +
                     "2. If the switch is greyed out: tap \"App info\", then ⋮ → Allow restricted settings, and try again.\n" +
-                    "3. Open WhatsApp, type a message, tap the ✨ tab.\n"
+                    "3. Tap \"Allow microphone\" so you can speak messages.\n" +
+                    "4. Open WhatsApp, type a message (or leave it empty to speak), tap the ✨ tab.\n"
             })
             addView(Button(this@MainActivity).apply {
                 text = "Accessibility settings"
                 setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            })
+            addView(Button(this@MainActivity).apply {
+                text = "Allow microphone"
+                setOnClickListener { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1) }
             })
             addView(Button(this@MainActivity).apply {
                 text = "App info"
@@ -44,6 +51,8 @@ class MainActivity : Activity() {
         super.onResume()
         val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
             ?.contains("$packageName/") == true
-        status.text = if (enabled) "✅ spellC is ON" else "⚠️ spellC is OFF"
+        val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        status.text = (if (enabled) "✅ spellC is ON" else "⚠️ spellC is OFF") +
+            (if (mic) "\n✅ Microphone allowed" else "\n⚠️ Microphone not allowed")
     }
 }

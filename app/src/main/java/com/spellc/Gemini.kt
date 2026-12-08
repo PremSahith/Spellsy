@@ -13,6 +13,7 @@ object Gemini {
     private const val SYSTEM = """You fix chat messages the user is about to send on WhatsApp or LinkedIn.
 Fix grammar, spelling and awkward phrasing. Keep the meaning, keep it short and natural like a real text message,
 do not add new facts, greetings or sign-offs the user did not write. Write in English.
+The message may be dictated by voice: drop filler words (uh, um, like, so, basically) and false starts.
 Return exactly 3 different versions as a JSON array of strings."""
 
     fun rewrite(text: String, tone: String?): List<String> {

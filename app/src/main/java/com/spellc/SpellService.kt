@@ -1,13 +1,19 @@
 package com.spellc
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -36,6 +42,7 @@ class SpellService : AccessibilityService() {
     private var original = ""
     private var tone: String? = null
     private var requestId = 0
+    private var recognizer: SpeechRecognizer? = null
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         // Judge by the app in front, not the event source, so keyboard events don't make the tab flicker.
@@ -94,18 +101,80 @@ class SpellService : AccessibilityService() {
     private fun onTabTap() {
         if (card != null) return hideCard()
         val node = focusedInput() ?: return toast("Tap the message box first")
-        val text = node.text?.toString().orEmpty()
-        if (node.isShowingHintText || text.isBlank()) return toast("Type a message first")
+        val text = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
         original = text
         tone = null
         showCard()
-        request()
+        // Empty box means the user wants to speak instead of type.
+        if (text.isBlank()) listen() else request()
+    }
+
+    // ---- voice ----
+
+    private fun listen() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            return showMessage("Microphone is off. Open the spellC app and tap \"Allow microphone\".")
+        if (!SpeechRecognizer.isRecognitionAvailable(this))
+            return showMessage("No speech recognition service on this phone.")
+        requestId++ // drop any rewrite still in flight
+        stopListening()
+        showMessage("🎤 Listening… speak now")
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onPartialResults(results: Bundle) {
+                    if (card != null) firstResult(results)?.let { showMessage("🎤 $it") }
+                }
+
+                override fun onResults(results: Bundle) {
+                    stopListening()
+                    if (card == null) return
+                    val spoken = firstResult(results)
+                    if (spoken.isNullOrBlank()) return showMessage("Didn't catch that. Tap 🎤 to try again.")
+                    original = spoken
+                    request()
+                }
+
+                override fun onError(error: Int) {
+                    stopListening()
+                    if (card == null) return
+                    showMessage(when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                            "Didn't catch that. Tap 🎤 to try again."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                            "Microphone blocked. Open the spellC app and tap \"Allow microphone\"."
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                            "No internet for speech. Check your connection."
+                        else -> "Mic error $error. Tap 🎤 to try again."
+                    })
+                }
+
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+            startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+        }
+    }
+
+    private fun firstResult(b: Bundle) =
+        b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+
+    private fun stopListening() {
+        recognizer?.destroy()
+        recognizer = null
     }
 
     // ---- card ----
 
     private fun showCard() {
         val chips = LinearLayout(this)
+        chips.addView(chip("🎤") { listen() })
         for ((label, value) in tones) chips.addView(chip(label) { tone = value; request() })
         chips.addView(chip("✕") { hideCard() })
 
@@ -127,6 +196,7 @@ class SpellService : AccessibilityService() {
 
     private fun hideCard() {
         requestId++ // drop any reply still in flight
+        stopListening()
         card?.let { wm.removeView(it) }
         card = null
     }
@@ -142,6 +212,8 @@ class SpellService : AccessibilityService() {
     }
 
     private fun request() {
+        if (original.isBlank()) return showMessage("Type a message or tap 🎤 to speak.")
+        stopListening()
         val id = ++requestId
         val text = original
         val t = tone
