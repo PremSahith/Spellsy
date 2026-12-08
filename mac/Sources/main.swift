@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationDidFinishLaunching(_ note: Notification) {
         Fonts.register()
+        NSApp.mainMenu = Self.editMenu()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Spellsy")
         let menu = NSMenu()
@@ -43,6 +44,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             NSLog("Spellsy: \(HotKey.label) is taken by another app")
         }
         if !AXIsProcessTrusted() || (Store.geminiKey.isEmpty && Store.groqKey.isEmpty) { openSettings() }
+    }
+
+    /// Menu-bar apps have no menu bar of their own, and without an Edit menu ⌘V, ⌘C, ⌘X, ⌘A and ⌘Z
+    /// do nothing in text fields. This one is never shown; it only gives those shortcuts a home.
+    private static func editMenu() -> NSMenu {
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let app = NSMenu(title: "Spellsy")
+        app.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        app.addItem(withTitle: "Quit Spellsy", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let bar = NSMenu()
+        for menu in [app, edit] {
+            let item = NSMenuItem()
+            item.submenu = menu
+            bar.addItem(item)
+        }
+        return bar
     }
 
     /// Opening Spellsy again (Spotlight, Launchpad, Finder) shows its window: the menu-bar icon
